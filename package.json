@@ -1,0 +1,26 @@
+{
+  "name": "alumni-tracker-engine",
+  "version": "1.0.0",
+  "description": "Engine untuk pembersihan data dan pelacakan otomatis alumni UMM",
+  "main": "tracking-engine/crawler.js",
+  "type": "module",
+  "scripts": {
+    "start": "node tracking-engine/crawler.js",
+    "upload": "node process/upload.js",
+    "clean": "python cleaning/typo.py"
+  },
+  "keywords": [
+    "alumni",
+    "tracker",
+    "supabase",
+    "nextjs"
+  ],
+  "author": "",
+  "license": "ISC",
+  "dependencies": {
+    "@supabase/supabase-js": "^2.43.0",
+    "axios": "^1.6.0",
+    "csv-parser": "^3.0.0",
+    "dotenv": "^16.4.5"
+  }
+}
