@@ -6,117 +6,133 @@ import { fileURLToPath } from 'url';
 import { generateSearchQueries } from './generator.js';
 import { getPriority } from './config.js';
 
+// 1. Inisialisasi Path dan Konfigurasi Environment
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 dotenv.config({ path: path.resolve(__dirname, '../.env') });
 
+// 2. Deklarasi Konstanta Global
+const SERPAPI_KEY = process.env.SERPAPI_API_KEY;
 const supabase = createClient(process.env.SUPABASE_URL, process.env.SUPABASE_SERVICE_ROLE_KEY);
-const SERPER_API_KEY = process.env.SERPER_API_KEY;
+
+console.log("-----------------------------------------");
+console.log("🚀 ENGINE: SerpApi (Google Search)");
+console.log("🔑 Key Terdeteksi:", SERPAPI_KEY ? "YA" : "TIDAK");
+console.log("-----------------------------------------");
 
 const sleep = (ms) => new Promise(resolve => setTimeout(resolve, ms));
 
-async function trackAlumni() {
-  console.log("🚀 Menghubungkan ke Database...");
+async function processSingleAlumni(alumni) {
+  const currentNIM = String(alumni.nim);
+  const prodi = alumni.metadata?.program_studi || "Umum";
 
-  // 1. Logika 'Ngelanjutin': Ambil yang 'Belum Dilacak' 
-  // dan URUTKAN berdasarkan NIM agar tidak balik lagi ke atas
+  console.log(`🔍 Melacak: ${alumni.nama_original} (${currentNIM})`);
+  
+  const priorities = getPriority(prodi);
+  const allQueries = generateSearchQueries(alumni);
+  
+  let foundResults = [];
+  const limitedPriorities = priorities.slice(0, 2);
+
+  for (const category of limitedPriorities) {
+    const targetQueryObj = allQueries.find(q => q.source === category);
+    if (!targetQueryObj) continue;
+
+    const results = await callSerpApi(targetQueryObj.query);
+    
+    if (results && results.length > 0) {
+      foundResults = [...foundResults, ...results];
+    }
+    await sleep(500); 
+  }
+
+  await updateAlumniStatus(currentNIM, foundResults, alumni.nama_original);
+}
+
+async function trackAlumni() {
+  const START_NIM = '202410630114006'; 
+  const BATCH_SIZE = 100; 
+  const CONCURRENCY = 5; 
+
+  console.log(`🚀 START: Melanjutkan dari NIM ${START_NIM}`);
+
   const { data: targets, error } = await supabase
     .from('alumni_profiles')
     .select('*')
     .eq('status_tracking', 'Belum Dilacak')
-    .order('nim', { ascending: true }) // <--- INI KUNCINYA: Urutkan dari NIM terkecil ke terbesar
-    .limit(100); // Silakan naikkan limitnya di sini (misal 50 atau 100)
+    .gte('nim', START_NIM) 
+    .order('nim', { ascending: true }) 
+    .limit(BATCH_SIZE);
 
   if (error) {
-    console.error("❌ Gagal mengambil data target:", error.message);
+    console.error("❌ Supabase Error:", error.message);
     return;
   }
 
   if (!targets || targets.length === 0) {
-    console.log("✅ Semua data sudah selesai diproses atau tidak ada antrian.");
+    console.log("✅ Semua data sudah diproses.");
     return;
   }
 
-  console.log(`📋 Memproses Batch Baru: ${targets.length} alumni.`);
-
-  for (const alumni of targets) {
-    const currentNIM = String(alumni.nim);
-    const prodi = alumni.metadata?.program_studi || "Umum";
-
-    console.log(`\n---------------------------------------------------`);
-    console.log(`🔍 Target: ${alumni.nama_original}`);
-    console.log(`🆔 NIM   : ${currentNIM}`);
-    
-    const priorities = getPriority(prodi);
-    const allQueries = generateSearchQueries(alumni);
-    
-    let foundResults = [];
-
-    for (const category of priorities) {
-      const targetQueryObj = allQueries.find(q => q.source === category);
-      if (!targetQueryObj) continue;
-
-      console.log(`📡 [${category}] Query: ${targetQueryObj.query}`);
-      const results = await callSerper(targetQueryObj.query);
-      
-      if (results && results.length > 0) {
-        foundResults = [...foundResults, ...results];
-        console.log(`   ✅ Berhasil: ${results.length} link.`);
-      }
-      await sleep(1000); 
-    }
-
-    // 2. Update Status (Jika berhasil, status berubah, 
-    // sehingga query 'Belum Dilacak' berikutnya tidak akan mengambil orang ini lagi)
-    await updateAlumniStatus(currentNIM, foundResults, alumni.nama_original);
-    
-    await sleep(1500); 
+  for (let i = 0; i < targets.length; i += CONCURRENCY) {
+    const chunk = targets.slice(i, i + CONCURRENCY);
+    await Promise.all(chunk.map(alumni => processSingleAlumni(alumni)));
+    console.log(`✅ Progress: ${i + chunk.length}/${targets.length} selesai.`);
+    await sleep(2000); 
   }
-  console.log(`\n✨ Batch ini Selesai. Jalankan lagi untuk batch berikutnya.`);
 }
 
-async function callSerper(query) {
+/**
+ * Request ke SerpApi
+ */
+async function callSerpApi(query) {
   try {
-    const response = await axios({
-      method: 'post',
-      url: 'https://google.serper.dev/search',
-      headers: { 'X-API-KEY': SERPER_API_KEY, 'Content-Type': 'application/json' },
-      data: JSON.stringify({ "q": query })
+    // Sanitasi sederhana agar query aman
+    const cleanQuery = query.replace(/['"’`‘]/g, "").trim();
+
+    const response = await axios.get('https://serpapi.com/search', {
+      params: {
+        engine: "google",
+        q: cleanQuery,
+        api_key: SERPAPI_KEY
+      }
     });
-    return response.data.organic?.map(item => ({
+    
+    // SerpApi mengembalikan hasil organik di properti 'organic_results'
+    return response.data.organic_results?.map(item => ({
       title: item.title,
       link: item.link,
       snippet: item.snippet,
       source_category: item.link.includes('linkedin.com') ? 'LinkedIn' : 
                        item.link.includes('scholar.google') ? 'Scholar' : 'Web'
     })) || [];
+
   } catch (error) {
-    console.error("   ⚠️ Serper Error:", error.message);
+    const status = error.response?.status;
+    
+    if (status === 401 || status === 403) {
+      console.error("\n❌ FATAL: SerpApi Unauthorized/Quota Exceeded.");
+      process.exit(1); 
+    }
+
+    console.error(`  ⚠️ SerpApi Error [${status || 'ERR'}]: ${query.substring(0, 20)}...`);
     return [];
   }
 }
 
 async function updateAlumniStatus(nim, results, nama) {
-  // Jika tidak ketemu link sama sekali, tetap beri status 'Tidak Ditemukan' 
-  // supaya tidak diproses ulang oleh sistem (pindah dari antrian)
-  const status = results.length > 0 ? 'Selesai' : 'Tidak Ditemukan';
-  
-  const { data, error } = await supabase
-    .from('alumni_profiles')
-    .update({ 
-      status_tracking: status,
-      tracking_results: results,
-      last_tracked_at: new Date().toISOString()
-    })
-    .eq('nim', nim)
-    .select();
-
-  if (error) {
-    console.error(`❌ Gagal Update NIM ${nim}:`, error.message);
-  } else if (data && data.length > 0) {
-    console.log(`✅ BERHASIL: ${nama} [${status}]`);
-  } else {
-    console.error(`⚠️ GAGAL: NIM ${nim} tidak ditemukan di tabel.`);
+  try {
+    await supabase
+      .from('alumni_profiles')
+      .update({ 
+        status_tracking: 'Selesai',
+        tracking_results: results,
+        last_tracked_at: new Date().toISOString()
+      })
+      .eq('nim', nim);
+    console.log(`   ✅ UPDATED: ${nama}`);
+  } catch (err) {
+    console.error(`❌ DB Error NIM ${nim}:`, err.message);
   }
 }
 

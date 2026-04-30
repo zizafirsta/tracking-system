@@ -4,11 +4,11 @@
   "description": "Engine untuk pembersihan data dan pelacakan otomatis alumni UMM",
   "main": "tracking-engine/crawler.js",
   "type": "module",
+
   "scripts": {
-    "start": "node tracking-engine/crawler.js",
-    "upload": "node process/upload.js",
-    "clean": "python cleaning/typo.py"
-  },
+  "start": "node tracking-engine/crawler.js",
+  "start:v4": "set NODE_OPTIONS=--dns-result-order=ipv4first && node tracking-engine/crawler.js"
+},
   "keywords": [
     "alumni",
     "tracker",
